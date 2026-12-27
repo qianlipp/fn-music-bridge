@@ -11,7 +11,11 @@ func (s *Server) handleAccounts(writer http.ResponseWriter, request *http.Reques
 	writer.Header().Set("Content-Type", "application/json; charset=utf-8")
 	switch request.Method {
 	case http.MethodGet:
-		_ = json.NewEncoder(writer).Encode(map[string]any{"ok": true, "accounts": s.auth.vault.usernames()})
+		result := map[string]any{"ok": true, "accounts": s.auth.vault.usernames()}
+		if s.config.GatewayOrigin != "" {
+			result["accessCodeOrigin"] = s.managementOrigin(request)
+		}
+		_ = json.NewEncoder(writer).Encode(result)
 	case http.MethodPost:
 		s.handleEnrollment(writer, request)
 	case http.MethodDelete:

@@ -115,16 +115,16 @@ func (c *apiClient) setGatewayOrigin(origin string) {
 	c.gatewayMu.Unlock()
 }
 
+func loginPayload(username, password, deviceID string) map[string]string {
+	digest := sha256.Sum256([]byte(password))
+	return map[string]string{"username": username, "password": hex.EncodeToString(digest[:]), "deviceId": deviceID}
+}
+
 func (c *apiClient) login(ctx context.Context, username, password, deviceID string) (loginResult, error) {
 	// The official fnmusic frontend sends SHA-256 rather than the plaintext
 	// password. Sending the same representation also avoids ambiguity when a
 	// real plaintext password happens to be 64 hexadecimal characters long.
-	digest := sha256.Sum256([]byte(password))
-	data, err := c.call(ctx, http.MethodPost, "/auth/login/password", "", nil, map[string]any{
-		"username": username,
-		"password": hex.EncodeToString(digest[:]),
-		"deviceId": deviceID,
-	})
+	data, err := c.call(ctx, http.MethodPost, "/auth/login/password", "", nil, loginPayload(username, password, deviceID))
 	if err != nil {
 		var upstreamErr *apiError
 		if errors.As(err, &upstreamErr) && upstreamErr.Code == "UPSTREAM_120001" {

@@ -110,12 +110,17 @@
 			  <header class="account-manager-heading"><div><span>凭据仓库</span><strong>已绑定账号</strong><small>每个播放器都可以使用自己的飞牛音乐账号登录</small></div><button class="icon-button" id="addAccountButton" type="button" title="新增绑定账号" aria-label="新增绑定账号"><svg aria-hidden="true"><use href="#icon-plus"></use></svg></button></header>
 			  <div class="account-list" id="accountList"></div>
 			  <div class="account-empty" id="accountEmpty"><strong>还没有绑定账号</strong><span>新增一个飞牛音乐账号即可开始连接播放器。</span></div>
-			  <form class="account-form" id="enrollmentForm" novalidate>
+			  <form class="account-form" id="enrollmentForm" method="post" autocomplete="off" novalidate>
 				<header><strong id="accountFormTitle">新增绑定</strong><button class="text-button" id="cancelAccountButton" type="button">取消</button></header>
-                <div class="field"><label for="username">用户名</label><input id="username" name="username" autocomplete="username" placeholder="飞牛音乐用户名" required></div>
-                <div class="field"><label for="password">密码</label><div class="password-field"><input id="password" name="password" type="password" autocomplete="current-password" placeholder="飞牛音乐密码" required><button class="icon-button" id="passwordToggle" type="button" title="显示密码" aria-label="显示密码"><svg aria-hidden="true"><use href="#icon-eye"></use></svg></button></div></div>
+                <div class="field"><label for="username">用户名</label><input id="username" autocomplete="username" placeholder="飞牛音乐用户名" required></div>
+                <div class="field"><label for="password">密码</label><div class="password-field"><input id="password" type="password" autocomplete="current-password" placeholder="飞牛音乐密码" required><button class="icon-button" id="passwordToggle" type="button" title="显示密码" aria-label="显示密码"><svg aria-hidden="true"><use href="#icon-eye"></use></svg></button></div></div>
+                <div class="field access-code" id="accessCodeField" hidden>
+                  <label for="accessCode">fnOS 设备访问码（选填）</label>
+                  <input id="accessCode" type="password" autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="accessCodeHelp" disabled>
+                  <small id="accessCodeHelp">仅开启设备保护时填写。访问码只用于本次绑定，不保存。音乐凭据和会话加密保存在 NAS，重启后可复用，过期请重新绑定。</small>
+                </div>
                 <div class="form-message" id="formMessage" role="status" aria-live="polite"></div>
-                <button class="primary-button" id="submitButton" type="submit">验证并绑定</button>
+                <button class="primary-button" id="submitButton" type="submit" disabled>验证并绑定</button>
               </form>
             </section>
           </div>

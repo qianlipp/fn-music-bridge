@@ -311,6 +311,8 @@ input:focus { border-color: rgba(8, 127, 112, 0.62); background: rgba(255, 255, 
 .account-empty span { color: var(--muted); font-size: 9px; }
 .account-form { min-width: 0; padding: 14px; border-top: 1px solid var(--line); }
 .account-form > header { display: flex; align-items: center; justify-content: space-between; }
+.access-code { padding-top: 10px; border-top: 1px solid var(--line); }
+.access-code small { display: block; margin-top: 5px; font-size: 11px; color: var(--muted); line-height: 1.5; }
 .account-form > header strong { font-size: 11px; }
 .text-button { padding: 3px 1px; border: 0; color: var(--blue); background: transparent; cursor: pointer; font-size: 9px; font-weight: 800; }
 
