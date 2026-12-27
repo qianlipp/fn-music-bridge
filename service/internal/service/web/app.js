@@ -19,6 +19,8 @@ const elements = {
 	form: document.querySelector("#enrollmentForm"),
   username: document.querySelector("#username"),
   password: document.querySelector("#password"),
+  accessCodeField: document.querySelector("#accessCodeField"),
+  accessCode: document.querySelector("#accessCode"),
   passwordToggle: document.querySelector("#passwordToggle"),
   submitButton: document.querySelector("#submitButton"),
   formMessage: document.querySelector("#formMessage"),
@@ -306,6 +308,7 @@ function activateView(name, updateHash = true) {
   const nextSection = document.querySelector(`[data-view="${name}"]`);
   const nextTab = document.querySelector(`[data-view-target="${name}"]`);
   if (!nextSection || !nextTab) return;
+  if (name !== "account") clearAccessCode();
 
   document.querySelectorAll("[data-view]").forEach((section) => {
     const active = section === nextSection;
@@ -400,7 +403,11 @@ async function loadAccounts() {
 	const response = await fetch(endpoints.accounts, { headers: { Accept: "application/json" }, cache: "no-store" });
 	const payload = await readJSON(response);
 	if (!response.ok || !payload.ok) throw new Error(payload.error || "无法读取绑定账号");
-	renderAccounts(Array.isArray(payload.accounts) ? payload.accounts : []);
+    const enabled = window.location.protocol === "https:" && payload.accessCodeOrigin === window.location.origin;
+    elements.accessCodeField.hidden = !enabled;
+    elements.accessCode.disabled = !enabled;
+    clearAccessCode();
+    renderAccounts(Array.isArray(payload.accounts) ? payload.accounts : []);
 }
 
 async function deleteAccount(username, button) {
@@ -934,8 +941,16 @@ function showToast(message, type = "success") {
   }, 1800);
 }
 
+function clearAccessCode() {
+  elements.accessCode.value = "";
+}
+
+window.addEventListener("pagehide", clearAccessCode);
 elements.form.addEventListener("submit", async (event) => {
   event.preventDefault();
+  if (elements.submitButton.disabled) return;
+  const accessCode = elements.accessCode.disabled ? "" : elements.accessCode.value;
+  clearAccessCode();
   clearMessage();
   const username = elements.username.value.trim();
   const password = elements.password.value;
@@ -945,38 +960,54 @@ elements.form.addEventListener("submit", async (event) => {
     return;
   }
 
+  const fields = { username, password };
+  if (accessCode.trim()) fields.accessCode = accessCode;
   elements.submitButton.disabled = true;
   elements.submitButton.textContent = "正在验证";
   try {
-	const response = await fetch(endpoints.accounts, {
-      method: "POST",
+    const response = await fetch(endpoints.accounts, {
+      method: "POST", mode: "same-origin", redirect: "error", cache: "no-store",
       headers: { "Content-Type": "application/json", Accept: "application/json" },
-      body: JSON.stringify({ username, password }),
+      body: JSON.stringify(fields),
     });
     const payload = await readJSON(response);
-    if (!response.ok || !payload.ok) {
+    if (!response.ok || payload.ok !== true) {
       const messages = {
+        FNOS_ACCESS_DISABLED: "未配置设备访问码网关，请联系管理员。",
+        FNOS_ACCESS_REQUIRED: "请填写有效的 fnOS 设备访问码。",
+        FNOS_ACCESS_INVALID: "设备访问码不正确，请核对后再试。",
+        FNOS_ACCESS_LIMIT: "设备访问码验证次数已达上限，请稍后再试。",
+        FNOS_CERT_CHANGED: "本机网关证书校验失败，请联系管理员核实证书。",
+        FNOS_GATEWAY_UNAVAILABLE: "本机 HTTPS 网关不可用，请联系管理员核对网关配置。",
+        FNOS_MUSIC_UNAVAILABLE: "飞牛音乐服务暂时不可用。",
+        BINDING_BUSY: "正在验证其他账号，请稍后重试。",
+        DESKTOP_ORIGIN_REQUIRED: "请从指定的 HTTPS 管理页重新打开音桥。",
+        CROSS_ORIGIN_BLOCKED: "请检查管理地址和反向代理来源配置。",
         INVALID_CREDENTIALS: "用户名或密码不正确，请确认该账号可以正常登录飞牛音乐。",
-        UPSTREAM_120001: "飞牛音乐登录请求未建立有效会话，请在系统设置中重新检测 fnOS 网关。",
+        UPSTREAM_120001: "飞牛音乐登录请求未建立有效会话，请核对账号和网关配置。",
         UPSTREAM_120002: "用户名或密码不正确。",
         UPSTREAM_120003: "账号暂时被限制，请稍后再试。",
-		FNOS_GATEWAY_NOT_FOUND: "未找到可用的 fnOS Web 网关，请在系统设置中填写 fnOS 管理地址。",
+		FNOS_GATEWAY_NOT_FOUND: "未找到可用的 fnOS Web 网关。若启用了设备访问码，请联系管理员配置 HTTPS 入口。",
         API_UNAVAILABLE: "无法连接本机 Yinqiao API，请检查应用运行状态。",
         CREDENTIAL_STORE_ERROR: "账号验证成功，但加密保存失败，请查看服务日志。",
       };
-      throw new Error(messages[payload.code] || payload.error || "绑定失败");
+      showMessage(Object.prototype.hasOwnProperty.call(messages, payload.code) ? messages[payload.code] : "绑定失败，请检查服务状态。", "error");
+      return;
     }
     elements.password.value = "";
-	accountFormOpen = false;
-    showToast(`账号 ${payload.username} 已绑定`);
-	await Promise.all([loadAccounts(), loadStatus()]);
-  } catch (error) {
-    showMessage(error.message || "绑定失败，请稍后重试。", "error");
+    accountFormOpen = false;
+    showToast("飞牛音乐账号已绑定");
+    await Promise.allSettled([loadAccounts(), loadStatus()]);
+  } catch {
+    showMessage("未收到绑定结果，请刷新账号列表。", "error");
   } finally {
+    clearAccessCode();
     elements.submitButton.disabled = false;
     elements.submitButton.textContent = "验证并绑定";
   }
 });
+
+elements.submitButton.disabled = false;
 
 elements.passwordToggle.addEventListener("click", () => {
   const reveal = elements.password.type === "password";
@@ -1011,6 +1042,7 @@ elements.openMusicLink.addEventListener("click", (event) => {
 });
 
 elements.addAccountButton.addEventListener("click", () => {
+    clearAccessCode();
 	accountFormOpen = true;
 	renderAccounts(currentBoundUsers);
 	clearMessage();
@@ -1020,6 +1052,7 @@ elements.addAccountButton.addEventListener("click", () => {
 });
 
 elements.cancelAccountButton.addEventListener("click", () => {
+    clearAccessCode();
 	accountFormOpen = false;
 	clearMessage();
 	renderAccounts(currentBoundUsers);

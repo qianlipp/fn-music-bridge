@@ -17,7 +17,7 @@ func newDashboardHandler() http.Handler {
 	files := http.FileServer(http.FS(contents))
 	return http.StripPrefix("/yinqiao/ui/", http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		writer.Header().Set("Cache-Control", "no-cache")
-		writer.Header().Set("Content-Security-Policy", "default-src 'self'; connect-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; frame-ancestors *")
+		writer.Header().Set("Content-Security-Policy", "default-src 'self'; connect-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors *")
 		writer.Header().Set("Referrer-Policy", "same-origin")
 		files.ServeHTTP(writer, request)
 	}))

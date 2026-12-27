@@ -4,6 +4,7 @@ import (
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,12 +15,44 @@ import (
 	"sync"
 )
 
+// Only a music session belongs here. Never persist the gateway access code
+// or the upstream user object, which can carry unrelated private fields.
+type vaultEntry struct {
+	Password string `json:"password"`
+	Token    string `json:"token"`
+	Role     string `json:"role,omitempty"`
+}
+
+// Keep password-only entries in the original string format, including after
+// the last bound account has been removed from the shared encrypted file.
+func (entry vaultEntry) MarshalJSON() ([]byte, error) {
+	if entry.Token == "" {
+		return json.Marshal(entry.Password)
+	}
+	type record vaultEntry
+	return json.Marshal(record(entry))
+}
+
+func (entry *vaultEntry) UnmarshalJSON(data []byte) error {
+	if len(data) > 0 && data[0] == '"' {
+		*entry = vaultEntry{}
+		return json.Unmarshal(data, &entry.Password)
+	}
+	type record vaultEntry
+	var bound record
+	if json.Unmarshal(data, &bound) != nil || bound.Password == "" || strings.TrimSpace(bound.Token) == "" {
+		return errors.New("invalid music binding")
+	}
+	*entry = vaultEntry(bound)
+	return nil
+}
+
 type credentialVault struct {
 	mu       sync.RWMutex
 	dataPath string
 	keyPath  string
 	key      []byte
-	entries  map[string]string
+	entries  map[string]vaultEntry
 }
 
 func openCredentialVault(dataPath, keyPath string) (*credentialVault, error) {
@@ -27,7 +60,7 @@ func openCredentialVault(dataPath, keyPath string) (*credentialVault, error) {
 	if err != nil {
 		return nil, err
 	}
-	vault := &credentialVault{dataPath: dataPath, keyPath: keyPath, key: key, entries: map[string]string{}}
+	vault := &credentialVault{dataPath: dataPath, keyPath: keyPath, key: key, entries: map[string]vaultEntry{}}
 	if err := vault.load(); err != nil {
 		return nil, err
 	}
@@ -68,8 +101,8 @@ func (v *credentialVault) load() error {
 	if err != nil {
 		return fmt.Errorf("decrypt credential vault: %w", err)
 	}
-	if err := json.Unmarshal(plaintext, &v.entries); err != nil {
-		return fmt.Errorf("decode credential vault: %w", err)
+	if err := json.Unmarshal(plaintext, &v.entries); err != nil || v.entries == nil {
+		return errors.New("invalid credential vault")
 	}
 	return nil
 }
@@ -77,19 +110,63 @@ func (v *credentialVault) load() error {
 func (v *credentialVault) get(username string) (string, bool) {
 	v.mu.RLock()
 	defer v.mu.RUnlock()
-	password, ok := v.entries[normalizeUsername(username)]
-	return password, ok
+	entry, ok := v.entries[normalizeUsername(username)]
+	return entry.Password, ok
 }
 
 func (v *credentialVault) put(username, password string) error {
+	return v.store(username, vaultEntry{Password: password})
+}
+
+func (v *credentialVault) putBound(username, password, token string, user map[string]any) error {
+	if strings.TrimSpace(token) == "" || strings.ContainsAny(token, "\r\n") {
+		return errors.New("valid music session required")
+	}
+	role, _ := user["role"].(string)
+	return v.store(username, vaultEntry{Password: password, Token: token, Role: role})
+}
+
+func (v *credentialVault) binding(username string) vaultEntry {
+	v.mu.RLock()
+	defer v.mu.RUnlock()
+	return v.entries[normalizeUsername(username)]
+}
+
+func (v *credentialVault) hasBindings() bool {
+	v.mu.RLock()
+	defer v.mu.RUnlock()
+	for _, entry := range v.entries {
+		if entry.Token != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func (entry vaultEntry) session(username, password string) (authSession, bool) {
+	if entry.Token == "" || subtle.ConstantTimeCompare([]byte(password), []byte(entry.Password)) != 1 {
+		return authSession{}, false
+	}
+	user := make(map[string]any)
+	if entry.Role != "" {
+		user["role"] = entry.Role
+	}
+	return authSession{bound: true, Username: normalizeUsername(username), Password: entry.Password, Token: entry.Token, User: user}, true
+}
+
+func (v *credentialVault) store(username string, entry vaultEntry) error {
 	username = normalizeUsername(username)
-	if username == "" || password == "" {
+	if username == "" || entry.Password == "" {
 		return errors.New("username and password are required")
 	}
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	previous, existed := v.entries[username]
-	v.entries[username] = password
+	// A concurrent password login must never replace a newer desktop binding.
+	if previous.Token != "" && entry.Token == "" {
+		return errors.New("remove the existing access-code binding first")
+	}
+	v.entries[username] = entry
 	if err := v.persistLocked(); err != nil {
 		if existed {
 			v.entries[username] = previous

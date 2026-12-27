@@ -15,6 +15,7 @@ import (
 )
 
 type authSession struct {
+	bound    bool
 	Username string
 	Password string
 	Token    string
@@ -73,6 +74,9 @@ func (a *authenticator) loginAndRemember(ctx context.Context, username, password
 	if err != nil {
 		return authSession{}, err
 	}
+	if session.bound {
+		return session, nil
+	}
 	if err := a.vault.put(username, password); err != nil {
 		return authSession{}, fmt.Errorf("save protocol credential: %w", err)
 	}
@@ -80,6 +84,14 @@ func (a *authenticator) loginAndRemember(ctx context.Context, username, password
 }
 
 func (a *authenticator) cachedOrLogin(ctx context.Context, username, password string) (authSession, error) {
+	// All four protocols share this path. A wrong player password cannot
+	// trigger a second login or overwrite the encrypted desktop session.
+	if entry := a.vault.binding(username); entry.Token != "" {
+		if session, ok := entry.session(username, password); ok {
+			return session, nil
+		}
+		return authSession{}, &authFailure{Code: 40, Message: "Wrong username or password"}
+	}
 	cacheKey := sessionKey(username, password)
 	a.mu.RLock()
 	cached, ok := a.sessions[cacheKey]
@@ -109,6 +121,9 @@ func (a *authenticator) cachedOrLogin(ctx context.Context, username, password st
 }
 
 func (a *authenticator) refresh(ctx context.Context, session authSession) (authSession, error) {
+	if session.bound || a.vault.binding(session.Username).Token != "" {
+		return authSession{}, &authFailure{Code: 41, Message: "Music session expired. Please bind the account again in the dashboard."}
+	}
 	result, err := a.api.login(ctx, session.Username, session.Password, deviceID(session.Username, a.vault.key))
 	if err != nil {
 		return authSession{}, err

@@ -8,6 +8,9 @@ import (
 )
 
 type Config struct {
+	GatewayOrigin     string
+	GatewayPin        string
+	ManagementOrigin  string
 	ListenAddr        string
 	APIBaseURL        string
 	CredentialFile    string
@@ -23,6 +26,10 @@ type Config struct {
 
 func ConfigFromEnv() Config {
 	return Config{
+		GatewayOrigin:    envString("YINQIAO_FNOS_ACCESS_ORIGIN", ""),
+		GatewayPin:       envString("YINQIAO_FNOS_ACCESS_SPKI", ""),
+		ManagementOrigin: envString("YINQIAO_MANAGEMENT_ORIGIN", ""),
+
 		ListenAddr:     envString("YINQIAO_SERVICE_LISTEN", "0.0.0.0:14040"),
 		APIBaseURL:     strings.TrimRight(envString("YINQIAO_API_URL", "http://127.0.0.1:18090/yinqiao/v1"), "/"),
 		CredentialFile: envString("YINQIAO_CREDENTIAL_FILE", "/tmp/yinqiao-credentials.enc"),

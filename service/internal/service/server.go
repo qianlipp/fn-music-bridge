@@ -28,6 +28,7 @@ func (e *responseCommittedError) Error() string { return e.err.Error() }
 func (e *responseCommittedError) Unwrap() error { return e.err }
 
 type Server struct {
+	bindLock         sync.Mutex
 	config           Config
 	api              *apiClient
 	auth             *authenticator
@@ -54,6 +55,9 @@ type Server struct {
 }
 
 func NewServer(config Config, logger *log.Logger) (*Server, error) {
+	if err := config.validateDesktop(); err != nil {
+		return nil, err
+	}
 	if logger == nil {
 		logger = log.Default()
 	}
@@ -78,6 +82,11 @@ func NewServer(config Config, logger *log.Logger) (*Server, error) {
 		client:       &http.Client{Timeout: config.RequestTimeout},
 		streamClient: streamHTTPClient(config.RequestTimeout),
 	}
+	if config.GatewayOrigin != "" || vault.hasBindings() {
+		if err := api.restrictToLocalAPI(); err != nil {
+			return nil, err
+		}
+	}
 	api.setGatewayOrigin(localFnosGatewayOrigin(settings.snapshot().FnosGatewayURL))
 	return &Server{
 		config:           config,
@@ -99,7 +108,7 @@ func NewServer(config Config, logger *log.Logger) (*Server, error) {
 func (s *Server) Handler() http.Handler { return s }
 
 func (s *Server) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
-	if isSensitiveManagementMutation(request) && !isSameOriginRequest(request) {
+	if isSensitiveManagementMutation(request) && !s.isSameOriginRequest(request) {
 		writer.Header().Set("Content-Type", "application/json; charset=utf-8")
 		writer.Header().Set("X-Content-Type-Options", "nosniff")
 		writer.WriteHeader(http.StatusForbidden)
@@ -230,14 +239,22 @@ func isSensitiveManagementMutation(request *http.Request) bool {
 	}
 }
 
-func isSameOriginRequest(request *http.Request) bool {
-	origin := strings.TrimSpace(request.Header.Get("Origin"))
-	if origin == "" {
-		// Native clients and command-line tools do not send Origin. Browser requests do.
+func (s *Server) isSameOriginRequest(request *http.Request) bool {
+	origins := request.Header.Values("Origin")
+	if len(origins) == 0 {
+		// Preserve non-browser, password-only clients. Access-code binding
+		// independently requires a trusted HTTPS origin.
 		return true
 	}
-	parsed, err := url.Parse(origin)
-	if err != nil || parsed.Host == "" {
+	if s.config.ManagementOrigin != "" {
+		return s.trustedDesktop(request)
+	}
+	if len(origins) != 1 {
+		return false
+	}
+	parsed, err := url.Parse(origins[0])
+	if err != nil || parsed.Hostname() == "" || parsed.User != nil ||
+		(parsed.Scheme != "https" && parsed.Scheme != "http") || parsed.Scheme+"://"+parsed.Host != origins[0] {
 		return false
 	}
 	return strings.EqualFold(parsed.Host, request.Host)
@@ -246,6 +263,11 @@ func isSameOriginRequest(request *http.Request) bool {
 func (s *Server) dispatch(writer http.ResponseWriter, request *http.Request, method string, session authSession) error {
 	switch method {
 	case "ping":
+		if session.bound {
+			if _, _, err := s.call(request.Context(), session, http.MethodGet, "/auth/me", nil, nil); err != nil {
+				return err
+			}
+		}
 		s.writeOK(writer, request)
 	case "getLicense":
 		s.writeOK(writer, request, n("license", map[string]any{"valid": true}))
@@ -1276,14 +1298,15 @@ func (s *Server) handleEnrollment(writer http.ResponseWriter, request *http.Requ
 		http.Error(writer, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	username, password := "", ""
+	username, password, access := "", "", ""
 	if strings.Contains(request.Header.Get("Content-Type"), "application/json") {
 		var input struct {
-			Username string `json:"username"`
-			Password string `json:"password"`
+			Username   string `json:"username"`
+			Password   string `json:"password"`
+			AccessCode string `json:"accessCode"`
 		}
 		if err := json.NewDecoder(io.LimitReader(request.Body, 1<<20)).Decode(&input); err == nil {
-			username, password = input.Username, input.Password
+			username, password, access = input.Username, input.Password, input.AccessCode
 		}
 	} else {
 		_ = request.ParseForm()
@@ -1296,9 +1319,18 @@ func (s *Server) handleEnrollment(writer http.ResponseWriter, request *http.Requ
 		_ = json.NewEncoder(writer).Encode(map[string]any{"ok": false, "code": "INVALID_INPUT", "error": "username and password are required"})
 		return
 	}
-	if _, err := s.auth.loginAndRemember(request.Context(), username, password); err != nil {
-		s.logger.Printf("credential enrollment user=%q error=%v", username, err)
+	var err error
+	switch {
+	case strings.TrimSpace(access) != "":
+		err = s.bindDesktop(request, username, password, access)
+	case s.auth.vault.binding(username).Token != "":
+		err = &apiError{400, "FNOS_ACCESS_REQUIRED", "请填写设备访问码以重新绑定"}
+	default:
+		_, err = s.auth.loginAndRemember(request.Context(), username, password)
+	}
+	if err != nil {
 		status, code, message := classifyEnrollmentError(err)
+		s.logger.Printf("credential enrollment failed status=%d code=%q", status, code)
 		writer.WriteHeader(status)
 		_ = json.NewEncoder(writer).Encode(map[string]any{"ok": false, "code": code, "error": message})
 		return
